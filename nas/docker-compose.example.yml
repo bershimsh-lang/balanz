@@ -1,0 +1,75 @@
+# BALANZ – השרת ב-NAS.
+# Container Station ← Applications ← Create ← מדביקים את כל הקובץ.
+# הסיסמאות הפנימיות כאן נוצרו באקראי ומשמשות רק בין הרכיבים בתוך ה-NAS.
+name: balanz
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: CHANGE_ME_DB_PASSWORD
+      POSTGRES_DB: balanz
+      PGRST_DB_PASSWORD: CHANGE_ME_API_PASSWORD
+      TZ: Asia/Jerusalem
+    volumes:
+      - /share/Container/balanz/pgdata:/var/lib/postgresql/data
+      - /share/Container/balanz/db-init:/docker-entrypoint-initdb.d:ro
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=30", "-c", "timezone=Asia/Jerusalem"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d balanz"]
+      interval: 10s
+      retries: 12
+
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:CHANGE_ME_API_PASSWORD@db:5432/balanz
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: CHANGE_ME_SECRET_AT_LEAST_32_CHARS
+      PGRST_OPENAPI_MODE: disabled
+      PGRST_DB_POOL: 5
+
+  gateway:
+    image: node:22-alpine
+    restart: unless-stopped
+    depends_on:
+      - rest
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    ports:
+      - "8000:8000"
+    environment:
+      JWT_SECRET: CHANGE_ME_SECRET_AT_LEAST_32_CHARS
+      PGRST_URL: http://rest:3000
+      DATA_DIR: /data
+      TZ: Asia/Jerusalem
+      # מי מורשה להיכנס (כמה כתובות – מפרידים בפסיק)
+      ALLOWED_EMAILS: berebi.balanz@gmail.com
+      # קוד הכניסה נשלח מהחשבון הזה. SMTP_PASS = "סיסמת אפליקציה" של Google.
+      # כל עוד ריק – הקוד מופיע בלוג של הקונטיינר balanz-gateway.
+      SMTP_USER: berebi.balanz@gmail.com
+      SMTP_PASS: ""
+    volumes:
+      - /share/Container/balanz/gateway:/app:ro
+      - /share/Container/balanz/data:/data
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: CHANGE_ME_DB_PASSWORD
+      TZ: Asia/Jerusalem
+    volumes:
+      - /share/Container/balanz/backups:/backups
+      - /share/Container/balanz/backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
